@@ -29,20 +29,30 @@ const (
 	utunOptMaxPendingPackets = 16 // UTUN_OPT_MAX_PENDING_PACKETS
 	sysprotoControl          = 2  // SYSPROTO_CONTROL
 
-	// darwinMaxPending is the utun's pending-packet queue depth when batching. The kernel default of 1 leaves a batched read only one packet to return. A few batches is enough; deeper was slower.
+	// Cap the queue at a few batches. The kernel default is one packet.
 	darwinMaxPending = 512
 )
 
-// setMaxPending raises the utun's pending-packet queue for batched reads. On failure the kernel default stays.
-func setMaxPending(f *os.File) {
-	if darwinBatch <= 1 {
+// XNU pauses utun output at the packet limit but drops packets if the
+// socket fills first. Each packet carries a four-byte address family.
+func pendingPackets(rcvbuf, mtu int) int {
+	return max(1, min(darwinMaxPending, rcvbuf/(mtu+4)))
+}
+
+func setMaxPending(f *os.File, mtu int) {
+	if darwinBatch <= 1 || mtu <= 0 {
 		return
 	}
-	if rc, err := f.SyscallConn(); err == nil {
-		rc.Control(func(fd uintptr) {
-			_ = unix.SetsockoptInt(int(fd), sysprotoControl, utunOptMaxPendingPackets, darwinMaxPending)
-		})
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return
 	}
+	rc.Control(func(fd uintptr) {
+		size, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF)
+		if err == nil {
+			_ = unix.SetsockoptInt(int(fd), sysprotoControl, utunOptMaxPendingPackets, pendingPackets(size, mtu))
+		}
+	})
 }
 
 // darwinWriteBatchMax is the largest packet, with its 4-byte header, written with sendmsg_x; a batch with a larger one uses write(2). A batched utun write of more than one page collapses on Intel, and using the page size rather than 4096 keeps batching on Apple Silicon's 16 KB pages.

@@ -82,6 +82,7 @@ func (tun *NativeTun) routineRouteListener(tunIfindex int) {
 
 		// MTU changes
 		if mtu != statusMTU {
+			setMaxPending(tun.tunFile, mtu)
 			tun.mtuCache.Store(0)
 			tun.events <- EventMTUUpdate
 		}
@@ -144,7 +145,6 @@ func CreateTUNFromFiles(files []*os.File, mtu int) (Device, error) {
 }
 
 func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
-	setMaxPending(file)
 	tun := &NativeTun{
 		tunFile: file,
 		events:  make(chan Event, 10),
@@ -157,13 +157,7 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 		return nil, err
 	}
 
-	tunIfindex, err := func() (int, error) {
-		iface, err := net.InterfaceByName(name)
-		if err != nil {
-			return -1, err
-		}
-		return iface.Index, nil
-	}()
+	iface, err := net.InterfaceByName(name)
 	if err != nil {
 		tun.tunFile.Close()
 		return nil, err
@@ -175,15 +169,17 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 		return nil, err
 	}
 
-	go tun.routineRouteListener(tunIfindex)
-
 	if mtu > 0 {
 		err = tun.setMTU(mtu)
 		if err != nil {
 			tun.Close()
 			return nil, err
 		}
+	} else {
+		mtu = iface.MTU
 	}
+	setMaxPending(file, mtu)
+	go tun.routineRouteListener(iface.Index)
 
 	return tun, nil
 }
